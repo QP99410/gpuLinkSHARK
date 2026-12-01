@@ -58,7 +58,7 @@
             "required": true,
             "position": 5,
             "type": "execute",
-            "description": "hostname of the server where mongodb runs (e.g., shadowfax.dimis.fim.uni-passau.de)"
+            "description": "hostname of the server where mongodb runs"
         },
         {
             "name": "db_port",

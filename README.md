@@ -18,7 +18,7 @@ Any deviation from these assumptions raises an explicit exception rather than fa
 
 ```bash
 python3 -m gpulinkshark.main \
-  -U "$DB_USER" -P "$DB_PW" -DB "$DB_NAME" -H shadowfax.dimis.fim.uni-passau.de -p "$DB_PORT" -a admin \
+  -U "$DB_USER" -P "$DB_PW" -DB "$DB_NAME" -H "$DB_HOST" -p "$DB_PORT" -a admin \
   --project-name my-project \
   --clef-url http://127.0.0.1:30000/v1/systemone \
   --clef-model Cloudflare/clef-flash \
@@ -27,11 +27,11 @@ python3 -m gpulinkshark.main \
 
 ### Manual Push to Slurm (`--push-to-slurm`)
 
-Submits an `sbatch` GPU job that starts `sglang serve` on the Slurm GPU node and connects back to MongoDB on `shadowfax.dimis.fim.uni-passau.de` (loopback `db-hostname` values are rejected):
+Submits an `sbatch` GPU job that starts `sglang serve` on the Slurm GPU node and connects back to MongoDB on `"$DB_HOST"` (loopback `db-hostname` values are rejected):
 
 ```bash
 python3 -m gpulinkshark.main \
-  -U "$DB_USER" -P "$DB_PW" -DB "$DB_NAME" -H shadowfax.dimis.fim.uni-passau.de -p 27117 -a admin \
+  -U "$DB_USER" -P "$DB_PW" -DB "$DB_NAME" -H "$DB_HOST" -p "$DB_PORT" -a admin \
   --project-name my-project \
   --push-to-slurm \
   --slurm-partition short \

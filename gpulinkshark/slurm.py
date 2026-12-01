@@ -11,7 +11,6 @@ from dataclasses import dataclass
 
 from gpulinkshark.config import Config
 
-DEFAULT_REMOTE_DB_HOST = "shadowfax.dimis.fim.uni-passau.de"
 DEFAULT_SLURM_IMAGE = "ghcr.io/l-schulte/gpu-link-shark:0.1.6"
 _SBATCH_JOB_ID_RE = re.compile(r"Submitted batch job (\d+)")
 
@@ -61,7 +60,7 @@ def render_sbatch_script(cfg: Config, slurm: SlurmConfig) -> str:
     """Render an sbatch script that starts Clef on the GPU node and runs gpuLinkSHARK."""
     if cfg.db_host in ("localhost", "127.0.0.1", "::1", ""):
         raise ValueError(
-            f"db_hostname must be reachable from the Slurm node (e.g. {DEFAULT_REMOTE_DB_HOST}), "
+            f"db_hostname must be reachable from the Slurm node (not loopback), "
             f"got {cfg.db_host!r}"
         )
 

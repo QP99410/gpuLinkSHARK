@@ -214,7 +214,7 @@ class TestGpuLinkSHARK(unittest.TestCase):
 
     def test_render_sbatch_script_targets_remote_db_and_starts_sglang(self) -> None:
         cfg = _make_config(
-            db_host="shadowfax.dimis.fim.uni-passau.de",
+            db_host="db.example.org",
             project_name="bhima",
             limit=10,
             dry_run=True,
@@ -229,7 +229,7 @@ class TestGpuLinkSHARK(unittest.TestCase):
         self.assertIn('export HF_HOME="/shared/$USER/hf_cache"', script)
         self.assertIn('export APPTAINER_CONFIGDIR="/shared/$USER/.apptainer"', script)
         self.assertIn('export APPTAINER_TMPDIR="/local/$USER/apptainer_tmp"', script)
-        self.assertIn("--db-hostname shadowfax.dimis.fim.uni-passau.de", script)
+        self.assertIn("--db-hostname db.example.org", script)
         self.assertIn('apptainer exec --nv --bind "/shared/$USER:/shared/$USER" "$SGLANG_SIF" sglang serve', script)
         self.assertIn("--mem-fraction-static 0.88", script)
         self.assertIn("--max-running-requests 8", script)
@@ -419,7 +419,7 @@ class TestGpuLinkSHARK(unittest.TestCase):
             render_sbatch_script(cfg, slurm)
 
     def test_submit_to_slurm_raises_on_nonzero_sbatch_exit(self) -> None:
-        cfg = _make_config(db_host="shadowfax.dimis.fim.uni-passau.de")
+        cfg = _make_config(db_host="db.example.org")
         slurm = SlurmConfig(partition="gpu", ssh_host="slurm-login")
         fake_proc = _FakeObj(returncode=1, stdout="", stderr="sbatch: error: invalid partition")
         with patch("subprocess.run", return_value=fake_proc) as mock_run:
@@ -428,7 +428,7 @@ class TestGpuLinkSHARK(unittest.TestCase):
         self.assertEqual(mock_run.call_args.args[0], ["ssh", "slurm-login", "sbatch"])
 
     def test_submit_to_slurm_returns_sbatch_output(self) -> None:
-        cfg = _make_config(db_host="shadowfax.dimis.fim.uni-passau.de")
+        cfg = _make_config(db_host="db.example.org")
         slurm = SlurmConfig(partition="gpu")
         fake_proc = _FakeObj(returncode=0, stdout="Submitted batch job 123456\n", stderr="")
         with patch("subprocess.run", return_value=fake_proc):
@@ -437,7 +437,7 @@ class TestGpuLinkSHARK(unittest.TestCase):
         self.assertEqual(parse_sbatch_job_id(out), "123456")
 
     def test_monitor_slurm_job_completes_and_fails_loudly(self) -> None:
-        slurm = SlurmConfig(partition="gpu", ssh_host="freia", poll_interval_s=0.01)
+        slurm = SlurmConfig(partition="gpu", ssh_host="slurm-login", poll_interval_s=0.01)
         responses = [
             _FakeObj(returncode=0, stdout="RUNNING\n", stderr=""),
             _FakeObj(returncode=0, stdout="[DRY-RUN] abc -> ['1']\n", stderr=""),
