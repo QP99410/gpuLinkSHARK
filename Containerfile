@@ -1,7 +1,14 @@
-FROM smartshark/base:latest
+FROM python:3.12-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git \
+    openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
-COPY gpuLinkSHARK_fork /gpuLinkSHARK
-RUN pip3 install --no-cache-dir --no-deps /gpuLinkSHARK
+RUN pip install --no-cache-dir \
+    "mongoengine>=0.23.1" \
+    "pymongo>=3.12.2" \
+    "pycoshark @ git+https://github.com/smartshark/pycoSHARK.git@2.0.1"
+
+COPY . /gpuLinkSHARK
+RUN pip install --no-cache-dir --no-deps /gpuLinkSHARK

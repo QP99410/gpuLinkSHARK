@@ -26,11 +26,11 @@ export APPTAINER_CONFIGDIR="/shared/$USER/.apptainer"
 export APPTAINER_TMPDIR="/local/$USER/apptainer_tmp"
 export APPTAINER_CACHEDIR="/local/$USER/apptainer_cache"
 SGLANG_SIF="/shared/$USER/containers/sglang-clef.sif"
-GPULINK_SIF="/shared/$USER/containers/gpulinkshark-0.1.6.sif"
+GPULINK_SIF="$PLUGIN_PATH/gpulinkshark.sif"
 mkdir -p "$HF_HOME" "$APPTAINER_CONFIGDIR" "$APPTAINER_TMPDIR" "$APPTAINER_CACHEDIR" "/shared/$USER/containers"
 
 [ -f "$SGLANG_SIF" ] || apptainer pull "$SGLANG_SIF" docker://lmsysorg/sglang:dev-clef
-[ -f "$GPULINK_SIF" ] || apptainer pull "$GPULINK_SIF" docker://ghcr.io/l-schulte/gpu-link-shark:0.1.6
+[ -f "$GPULINK_SIF" ] || apptainer build "$GPULINK_SIF" "$PLUGIN_PATH/gpuLinkSHARK.def"
 
 apptainer exec --nv --bind "/shared/$USER:/shared/$USER" "$SGLANG_SIF" sglang serve \
     --model-path "$CLEF_MODEL" \

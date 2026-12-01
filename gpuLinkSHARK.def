@@ -1,0 +1,14 @@
+Bootstrap: docker
+From: python:3.12-slim
+
+%files
+    gpulinkshark /gpuLinkSHARK/gpulinkshark
+    pyproject.toml /gpuLinkSHARK/pyproject.toml
+
+%post
+    apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+    pip install --no-cache-dir \
+        "mongoengine>=0.23.1" \
+        "pymongo>=3.12.2" \
+        "pycoshark @ git+https://github.com/smartshark/pycoSHARK.git@2.0.1"
+    pip install --no-cache-dir --no-deps /gpuLinkSHARK
