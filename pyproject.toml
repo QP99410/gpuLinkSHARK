@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpuLinkSHARK"
+version = "0.1.6"
+description = "Prototype issue/PR linking for SmartSHARK using Cloudflare Clef (System 1 decision model)."
+requires-python = ">=3.10"
+dependencies = [
+    "mongoengine>=0.23.1",
+    "pymongo>=3.12.2",
+    "pycoshark",
+]
+
+[project.scripts]
+gpulinkshark = "gpulinkshark.main:main"
+
+[tool.setuptools.packages.find]
+include = ["gpulinkshark*"]

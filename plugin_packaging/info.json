@@ -1,0 +1,120 @@
+{
+    "name": "gpuLinkSHARK",
+    "author": "smartSHARK",
+    "version": "0.1.6",
+    "plugin_type": "other",
+    "linux_libraries": [],
+    "description": "Links commits to same-repository GitHub Issues/PRs using Cloudflare Clef on a GPU node.",
+    "requires": [
+        {
+            "name": "vcsSHARK",
+            "operator": ">=",
+            "version": "2.0.1"
+        },
+        {
+            "name": "issueSHARK",
+            "operator": ">=",
+            "version": "2.0.1"
+        }
+    ],
+    "arguments": [
+        {
+            "name": "plugin_path",
+            "required": true,
+            "position": 1,
+            "type": "install",
+            "description": "path to root folder of plugin"
+        },
+        {
+            "name": "plugin_path",
+            "required": true,
+            "position": 1,
+            "type": "execute",
+            "description": "path to root folder of plugin"
+        },
+        {
+            "name": "db_user",
+            "required": true,
+            "position": 2,
+            "type": "execute",
+            "description": "database user for the mongodb"
+        },
+        {
+            "name": "db_password",
+            "required": true,
+            "position": 3,
+            "type": "execute",
+            "description": "password for the user of the mongodb"
+        },
+        {
+            "name": "db_database",
+            "required": true,
+            "position": 4,
+            "type": "execute",
+            "description": "name of the database in the mongodb"
+        },
+        {
+            "name": "db_hostname",
+            "required": true,
+            "position": 5,
+            "type": "execute",
+            "description": "hostname of the server where mongodb runs (e.g., shadowfax.dimis.fim.uni-passau.de)"
+        },
+        {
+            "name": "db_port",
+            "required": true,
+            "position": 6,
+            "type": "execute",
+            "description": "port on which mongodb is listening"
+        },
+        {
+            "name": "db_authentication",
+            "required": true,
+            "position": 7,
+            "type": "execute",
+            "description": "database against which users are authenticated"
+        },
+        {
+            "name": "ssl_enabled",
+            "required": false,
+            "position": 8,
+            "type": "execute",
+            "description": "set if database uses ssl connection"
+        },
+        {
+            "name": "log_level",
+            "required": false,
+            "position": 9,
+            "type": "execute",
+            "description": "log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)"
+        },
+        {
+            "name": "project_name",
+            "required": true,
+            "position": 10,
+            "type": "execute",
+            "description": "name of the SmartSHARK project"
+        },
+        {
+            "name": "clef_url",
+            "required": false,
+            "position": 11,
+            "type": "execute",
+            "description": "Clef /v1/systemone endpoint URL (default http://127.0.0.1:30000/v1/systemone)"
+        },
+        {
+            "name": "clef_model",
+            "required": false,
+            "position": 12,
+            "type": "execute",
+            "description": "Clef model identifier (default Cloudflare/clef-flash)"
+        },
+        {
+            "name": "threshold",
+            "required": false,
+            "position": 13,
+            "type": "execute",
+            "description": "linking probability threshold (default 0.7)"
+        }
+    ]
+}

@@ -1,0 +1,469 @@
+"""Unit tests for gpuLinkSHARK optimal-path behavior and loud failure modes."""
+
+from __future__ import annotations
+
+import json
+import sys
+import types
+import unittest
+from datetime import datetime, timezone
+from io import BytesIO
+from unittest.mock import patch
+
+
+def _ensure_test_deps() -> None:
+    if "mongoengine" not in sys.modules:
+        try:
+            import mongoengine  # noqa: F401
+        except ImportError:
+            me = types.ModuleType("mongoengine")
+            me.connect = lambda *args, **kwargs: None
+            sys.modules["mongoengine"] = me
+
+    if "pycoshark" not in sys.modules:
+        try:
+            import pycoshark  # noqa: F401
+        except ImportError:
+            pycoshark = types.ModuleType("pycoshark")
+            mongomodels = types.ModuleType("pycoshark.mongomodels")
+            utils = types.ModuleType("pycoshark.utils")
+            utils.create_mongodb_uri_string = lambda *args, **kwargs: "mongodb://localhost"
+            utils.get_base_argparser = lambda *args, **kwargs: None
+
+            class _ModelStub:
+                objects = None
+
+            for name in (
+                "VCSSystem",
+                "Commit",
+                "IssueSystem",
+                "Issue",
+                "Project",
+                "PullRequestSystem",
+                "PullRequest",
+            ):
+                setattr(mongomodels, name, type(name, (_ModelStub,), {}))
+
+            pycoshark.mongomodels = mongomodels
+            pycoshark.utils = utils
+            sys.modules["pycoshark"] = pycoshark
+            sys.modules["pycoshark.mongomodels"] = mongomodels
+            sys.modules["pycoshark.utils"] = utils
+
+
+_ensure_test_deps()
+
+from gpulinkshark.clef_client import ClefProtocolError, ClefRequestError, SystemOneClient  # noqa: E402
+from gpulinkshark.config import Config  # noqa: E402
+from gpulinkshark.linker import CandidateMeta, GpuLinkSHARK, OptimalPathError  # noqa: E402
+from gpulinkshark.slurm import (  # noqa: E402
+    SlurmConfig,
+    SlurmSubmissionError,
+    monitor_slurm_job,
+    parse_sbatch_job_id,
+    render_sbatch_script,
+    submit_to_slurm,
+)
+
+
+class _FakeObj:
+    def __init__(self, **kwargs: object) -> None:
+        for k, v in kwargs.items():
+            setattr(self, k, v)
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload: dict[str, object], status: int = 200) -> None:
+        self.status = status
+        self._body = BytesIO(json.dumps(payload).encode("utf-8"))
+
+    def read(self) -> bytes:
+        return self._body.read()
+
+    def __enter__(self) -> _FakeHTTPResponse:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+def _make_config(**overrides: object) -> Config:
+    defaults: dict[str, object] = {
+        "db_host": "localhost",
+        "db_port": 27017,
+        "db_user": "user",
+        "db_password": "pw",
+        "db_database": "smartshark",
+        "db_authentication": "admin",
+        "ssl_enabled": False,
+        "project_name": "demo",
+        "clef_url": "http://localhost:30000/v1/systemone",
+        "clef_model": "Cloudflare/clef-flash",
+        "threshold": 0.7,
+        "request_timeout_s": 10.0,
+        "log_level": "INFO",
+    }
+    defaults.update(overrides)
+    return Config(**defaults)  # type: ignore[arg-type]
+
+
+class TestGpuLinkSHARK(unittest.TestCase):
+    def test_extract_candidate_numbers_ignores_shas_and_code_blocks(self) -> None:
+        msg = (
+            "Fix crash in parser (#108) and see GH-42 and bare 99.\n"
+            "Cherry-picked from 0123456789abcdef0123456789abcdef01234567.\n"
+            "`#222` and ```\n333\n```\n"
+            "git-svn-id: https://svn.example.org/repo/trunk@444 1234"
+        )
+        nums = GpuLinkSHARK.extract_candidate_numbers(msg)
+        self.assertEqual(nums, ["108", "42", "99"])
+
+    def test_link_commit_optimal_path_filters_by_clef_probabilities(self) -> None:
+        cfg = _make_config(threshold=0.7)
+        response_payload = {
+            "model": "Cloudflare/clef-flash",
+            "answers": {
+                "ref_42": {"type": "noul", "noul": 0.10},
+                "ref_108": {"type": "noul", "noul": 0.90},
+            },
+        }
+
+        candidates = {
+            "42": CandidateMeta(
+                external_id="42",
+                issue=_FakeObj(id="obj-42"),  # type: ignore[arg-type]
+                title="Add dark mode",
+                is_pull_request=False,
+                status="open",
+                created_at_iso=datetime(2024, 1, 1, tzinfo=timezone.utc).isoformat(),
+            ),
+            "108": CandidateMeta(
+                external_id="108",
+                issue=_FakeObj(id="obj-108"),  # type: ignore[arg-type]
+                title="Fix parser crash on empty payload",
+                is_pull_request=True,
+                status="closed",
+                created_at_iso=datetime(2024, 11, 1, tzinfo=timezone.utc).isoformat(),
+            ),
+        }
+
+        commit = _FakeObj(
+            revision_hash="abc123",
+            message="Fix parser crash (cherry-picked from upstream #42, PR 108)",
+        )
+
+        with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_payload)):
+            linker = GpuLinkSHARK(cfg)
+            linked = linker.link_commit(commit, "octo/repo", candidates)  # type: ignore[arg-type]
+
+        self.assertEqual(linked, ["obj-108"])
+
+    def test_raises_on_non_string_commit_message(self) -> None:
+        linker = GpuLinkSHARK(_make_config())
+        commit = _FakeObj(revision_hash="abc123", message=None)
+        with self.assertRaises(OptimalPathError):
+            linker.link_commit(commit, "octo/repo", {})  # type: ignore[arg-type]
+
+    def test_chunks_when_candidates_exceed_64(self) -> None:
+        seen_question_counts: list[int] = []
+
+        class _StubClient:
+            def decide_nouls(self, state: str, questions: dict) -> dict[str, float]:
+                seen_question_counts.append(len(questions))
+                self.last_state = state
+                return {key: 0.95 for key in questions}
+
+        client = _StubClient()
+        linker = GpuLinkSHARK(_make_config(), client=client)  # type: ignore[arg-type]
+        candidates = {
+            str(i): CandidateMeta(
+                external_id=str(i),
+                issue=_FakeObj(id=f"obj-{i}"),  # type: ignore[arg-type]
+                title=f"Issue {i}",
+                is_pull_request=False,
+                status="open",
+                created_at_iso=None,
+            )
+            for i in range(1, 66)
+        }
+        commit = _FakeObj(
+            revision_hash="abc123",
+            author_date=datetime(2024, 12, 1, tzinfo=timezone.utc),
+            message=" ".join(f"#{i}" for i in range(1, 66)),
+        )
+        linked = linker.link_commit(commit, "octo/repo", candidates)  # type: ignore[arg-type]
+        self.assertEqual(seen_question_counts, [64, 1])
+        self.assertEqual(len(linked), 65)
+        self.assertIn("Commit date: 2024-12-01T00:00:00+00:00", client.last_state)
+
+    def test_raises_on_non_github_issue_system(self) -> None:
+        with self.assertRaises(OptimalPathError):
+            GpuLinkSHARK._extract_github_slug("https://issues.apache.org/jira")
+
+    def test_clef_client_raises_on_malformed_response(self) -> None:
+        client = SystemOneClient("http://localhost:30000/v1/systemone", "Cloudflare/clef-flash")
+        questions = {"ref_1": {"type": "noul", "instructions": "test"}}
+        bad_payload = {"answers": {"ref_1": {"type": "choice", "choice": "yes"}}}
+        with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(bad_payload)):
+            with self.assertRaises(ClefProtocolError):
+                client.decide_nouls({"commit_message": "x"}, questions)
+        out_of_range = {"answers": {"ref_1": {"type": "noul", "noul": 1.5}}}
+        with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(out_of_range)):
+            with self.assertRaises(ClefProtocolError):
+                client.decide_nouls({"commit_message": "x"}, questions)
+
+    def test_render_sbatch_script_targets_remote_db_and_starts_sglang(self) -> None:
+        cfg = _make_config(
+            db_host="shadowfax.dimis.fim.uni-passau.de",
+            project_name="bhima",
+            limit=10,
+            dry_run=True,
+        )
+        slurm = SlurmConfig(partition="gpu", gres="gpu:1", constraint="nvidiagpu&gpumem.24gib", clef_port=30001)
+        script = render_sbatch_script(cfg, slurm)
+        self.assertIn("#SBATCH --partition=gpu", script)
+        self.assertIn("#SBATCH --chdir=/tmp", script)
+        self.assertIn("#SBATCH --gres=gpu:1", script)
+        self.assertIn("#SBATCH --constraint=nvidiagpu&gpumem.24gib", script)
+        self.assertIn("#SBATCH --output=/shared/%u/slurm_logs/%x_%j.out", script)
+        self.assertIn('export HF_HOME="/shared/$USER/hf_cache"', script)
+        self.assertIn('export APPTAINER_CONFIGDIR="/shared/$USER/.apptainer"', script)
+        self.assertIn('export APPTAINER_TMPDIR="/local/$USER/apptainer_tmp"', script)
+        self.assertIn("--db-hostname shadowfax.dimis.fim.uni-passau.de", script)
+        self.assertIn('apptainer exec --nv --bind "/shared/$USER:/shared/$USER" "$SGLANG_SIF" sglang serve', script)
+        self.assertIn("--mem-fraction-static 0.88", script)
+        self.assertIn("--max-running-requests 8", script)
+        self.assertIn("docker://ghcr.io/l-schulte/gpu-link-shark:0.1.6", script)
+        self.assertIn('apptainer exec --bind "/shared/$USER:/shared/$USER" "$GPULINK_SIF" python3 -m gpulinkshark.main', script)
+        self.assertIn("http://127.0.0.1:30001/v1/systemone", script)
+        self.assertIn(
+            '--wait-for-clef-s 600 --limit 10 --dry-run --dry-run-jsonl "/shared/$USER/slurm_logs/gpulinkshark-bhima_dry_run.jsonl"',
+            script,
+        )
+        self.assertNotIn("python3 - <<", script)
+
+    def test_slurm_config_rejects_latest_image_tag(self) -> None:
+        with self.assertRaises(ValueError):
+            SlurmConfig(partition="gpu", image="ghcr.io/l-schulte/gpu-link-shark:latest")
+        with self.assertRaises(ValueError):
+            SlurmConfig(partition="gpu", poll_interval_s=0.0)
+
+    def test_config_rejects_non_positive_limit(self) -> None:
+        with self.assertRaises(ValueError):
+            _make_config(limit=0)
+
+    def test_prose_state_format_includes_role_and_context(self) -> None:
+        captured: dict[str, object] = {}
+
+        class _StubClient:
+            def decide_nouls(self, state: str, questions: dict) -> dict[str, float]:
+                captured["state"] = state
+                return {key: 0.95 for key in questions}
+
+        linker = GpuLinkSHARK(_make_config(), client=_StubClient())  # type: ignore[arg-type]
+        candidates = {
+            "10": CandidateMeta(
+                external_id="10",
+                issue=_FakeObj(id="obj-10"),  # type: ignore[arg-type]
+                title="Fix login crash",
+                is_pull_request=False,
+                status="closed",
+                created_at_iso="2024-01-01T00:00:00+00:00",
+            )
+        }
+        commit = _FakeObj(
+            revision_hash="abc123",
+            author_date=datetime(2024, 1, 2, tzinfo=timezone.utc),
+            message="Fixes #10",
+        )
+        linked = linker.link_commit(commit, "octo/repo", candidates)  # type: ignore[arg-type]
+        self.assertEqual(linked, ["obj-10"])
+        state_str = captured["state"]
+        self.assertIsInstance(state_str, str)
+        self.assertIn("You are a researcher validating data in a software repository.", state_str)  # type: ignore[arg-type]
+        self.assertIn("Commit date: 2024-01-02T00:00:00+00:00", state_str)  # type: ignore[arg-type]
+        self.assertIn("Fix login crash", state_str)  # type: ignore[arg-type]
+
+    def test_dry_run_with_limit_does_not_save_commits(self) -> None:
+        cfg = _make_config(limit=1, dry_run=True)
+        save_calls = 0
+
+        class _CommitStub:
+            def __init__(self, id: str, revision_hash: str, message: str) -> None:
+                self.id = id
+                self.revision_hash = revision_hash
+                self.message = message
+                self.linked_issue_ids: list[str] = []
+
+            def save(self) -> None:
+                nonlocal save_calls
+                save_calls += 1
+
+        class _QueryStub(list):
+            def only(self, *args: object) -> _QueryStub:
+                return self
+
+            def limit(self, n: int) -> list:
+                return list(self[:n])
+
+        c1 = _CommitStub("cid-1", "c1", "Fixes #10")
+        c2 = _CommitStub("cid-2", "c2", "Fixes #10")
+        issue_10 = _FakeObj(id="obj-10", external_id="10", title="Bug", is_pull_request=False, status="open", created_at=None)
+        response_payload = {
+            "answers": {
+                "ref_10": {"type": "noul", "noul": 0.95}
+            }
+        }
+
+        with (
+            patch("gpulinkshark.linker.connect"),
+            patch("gpulinkshark.linker.Project") as mock_proj,
+            patch("gpulinkshark.linker.VCSSystem") as mock_vcs,
+            patch("gpulinkshark.linker.IssueSystem") as mock_its,
+            patch("gpulinkshark.linker.PullRequestSystem") as mock_prs,
+            patch("gpulinkshark.linker.Issue") as mock_issue,
+            patch("gpulinkshark.linker.Commit") as mock_commit,
+            patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_payload)),
+        ):
+            mock_proj.objects.return_value = [_FakeObj(id="proj-1")]
+            mock_vcs.objects.return_value = [_FakeObj(id="vcs-1")]
+            mock_its.objects.return_value = [_FakeObj(id="its-1", url="https://github.com/octo/repo")]
+            mock_prs.objects.return_value = []
+            mock_issue.objects.return_value = [issue_10]
+            mock_commit.objects.return_value = _QueryStub([c1, c2])
+
+            total = GpuLinkSHARK(cfg).run()
+
+        self.assertEqual(total, 1)
+        self.assertEqual(save_calls, 0)
+        self.assertEqual(c1.linked_issue_ids, [])
+
+    def test_dry_run_jsonl_records_accepted_and_rejected_candidates(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            jsonl_file = Path(tmpdir) / "decisions.jsonl"
+            cfg = _make_config(limit=1, dry_run=True, dry_run_jsonl=str(jsonl_file))
+
+            class _CommitStub:
+                id = "cid-1"
+                revision_hash = "c1"
+                message = "Fixes #10, port 20"
+                linked_issue_ids: list[str] = []
+
+            class _QueryStub(list):
+                def only(self, *args: object) -> _QueryStub:
+                    return self
+
+                def limit(self, n: int) -> list:
+                    return list(self[:n])
+
+            issue_10 = _FakeObj(id="obj-10", external_id="10", title="Bug", is_pull_request=False, status="open", created_at=None)
+            issue_20 = _FakeObj(id="obj-20", external_id="20", title="Other", is_pull_request=False, status="open", created_at=None)
+            response_payload = {
+                "answers": {
+                    "ref_10": {"type": "noul", "noul": 0.95},
+                    "ref_20": {"type": "noul", "noul": 0.05},
+                }
+            }
+
+            with (
+                patch("gpulinkshark.linker.connect"),
+                patch("gpulinkshark.linker.Project") as mock_proj,
+                patch("gpulinkshark.linker.VCSSystem") as mock_vcs,
+                patch("gpulinkshark.linker.IssueSystem") as mock_its,
+                patch("gpulinkshark.linker.PullRequestSystem") as mock_prs,
+                patch("gpulinkshark.linker.Issue") as mock_issue,
+                patch("gpulinkshark.linker.Commit") as mock_commit,
+                patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_payload)),
+            ):
+                mock_proj.objects.return_value = [_FakeObj(id="proj-1")]
+                mock_vcs.objects.return_value = [_FakeObj(id="vcs-1")]
+                mock_its.objects.return_value = [_FakeObj(id="its-1", url="https://github.com/octo/repo")]
+                mock_prs.objects.return_value = []
+                mock_issue.objects.return_value = [issue_10, issue_20]
+                mock_commit.objects.return_value = _QueryStub([_CommitStub()])
+
+                GpuLinkSHARK(cfg).run()
+
+            lines = jsonl_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            rec = json.loads(lines[0])
+            self.assertTrue(rec["candidates"]["10"]["linked"])
+            self.assertEqual(rec["candidates"]["10"]["probability"], 0.95)
+            self.assertFalse(rec["candidates"]["20"]["linked"])
+            self.assertEqual(rec["linked_issue_ids"], ["obj-10"])
+
+    def test_wait_until_ready_succeeds_and_times_out_loudly(self) -> None:
+        client = SystemOneClient("http://127.0.0.1:30000/v1/systemone", "Cloudflare/clef-flash")
+        self.assertEqual(client.health_url(), "http://127.0.0.1:30000/health")
+
+        with (
+            patch("urllib.request.urlopen", side_effect=[ConnectionResetError("starting"), _FakeHTTPResponse({}, status=200)]),
+            patch("time.sleep", return_value=None),
+        ):
+            client.wait_until_ready(timeout_s=1.0, poll_interval_s=0.0)
+
+        with (
+            patch("urllib.request.urlopen", side_effect=TimeoutError("still starting")),
+            patch("time.sleep", return_value=None),
+        ):
+            with self.assertRaises(ClefRequestError):
+                client.wait_until_ready(timeout_s=0.05, poll_interval_s=0.0)
+
+    def test_render_sbatch_script_rejects_loopback_db_host(self) -> None:
+        cfg = _make_config(db_host="localhost")
+        slurm = SlurmConfig(partition="gpu")
+        with self.assertRaises(ValueError):
+            render_sbatch_script(cfg, slurm)
+
+    def test_submit_to_slurm_raises_on_nonzero_sbatch_exit(self) -> None:
+        cfg = _make_config(db_host="shadowfax.dimis.fim.uni-passau.de")
+        slurm = SlurmConfig(partition="gpu", ssh_host="slurm-login")
+        fake_proc = _FakeObj(returncode=1, stdout="", stderr="sbatch: error: invalid partition")
+        with patch("subprocess.run", return_value=fake_proc) as mock_run:
+            with self.assertRaises(SlurmSubmissionError):
+                submit_to_slurm(cfg, slurm)
+        self.assertEqual(mock_run.call_args.args[0], ["ssh", "slurm-login", "sbatch"])
+
+    def test_submit_to_slurm_returns_sbatch_output(self) -> None:
+        cfg = _make_config(db_host="shadowfax.dimis.fim.uni-passau.de")
+        slurm = SlurmConfig(partition="gpu")
+        fake_proc = _FakeObj(returncode=0, stdout="Submitted batch job 123456\n", stderr="")
+        with patch("subprocess.run", return_value=fake_proc):
+            out = submit_to_slurm(cfg, slurm)
+        self.assertEqual(out, "Submitted batch job 123456")
+        self.assertEqual(parse_sbatch_job_id(out), "123456")
+
+    def test_monitor_slurm_job_completes_and_fails_loudly(self) -> None:
+        slurm = SlurmConfig(partition="gpu", ssh_host="freia", poll_interval_s=0.01)
+        responses = [
+            _FakeObj(returncode=0, stdout="RUNNING\n", stderr=""),
+            _FakeObj(returncode=0, stdout="[DRY-RUN] abc -> ['1']\n", stderr=""),
+            _FakeObj(returncode=0, stdout="", stderr=""),
+            _FakeObj(returncode=0, stdout="", stderr=""),
+            _FakeObj(returncode=0, stdout="5426683|RUNNING|0:0\n", stderr=""),
+            _FakeObj(returncode=0, stdout="5426683|COMPLETED|0:0\n", stderr=""),
+        ]
+        with (
+            patch("subprocess.run", side_effect=responses),
+            patch("time.sleep", return_value=None),
+        ):
+            self.assertEqual(monitor_slurm_job("5426683", "bhima", slurm), "COMPLETED")
+
+        fail_responses = [
+            _FakeObj(returncode=0, stdout="", stderr=""),
+            _FakeObj(returncode=0, stdout="", stderr=""),
+            _FakeObj(returncode=0, stdout="5426683|FAILED|1:0\n", stderr=""),
+        ]
+        with (
+            patch("subprocess.run", side_effect=fail_responses),
+            patch("time.sleep", return_value=None),
+        ):
+            with self.assertRaises(SlurmSubmissionError):
+                monitor_slurm_job("5426683", "bhima", slurm)
+
+
+if __name__ == "__main__":
+    unittest.main()
