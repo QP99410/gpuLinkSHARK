@@ -102,13 +102,16 @@ class GpuLinkSHARK:
 
         # Materialize lightweight commit tuples so long-running Clef HTTP calls cannot hit MongoDB's cursor timeout.
         commits = list(commits_qs)
+        total_commits = len(commits)
+        self._log.info("Processing %d commits for %s", total_commits, repo_slug)
 
         jsonl_path = Path(self._cfg.dry_run_jsonl) if self._cfg.dry_run_jsonl else None
         if jsonl_path is not None:
             jsonl_path.parent.mkdir(parents=True, exist_ok=True)
 
+        next_progress_pct = 5
         with (jsonl_path.open("w", encoding="utf-8") if jsonl_path is not None else nullcontext()) as jsonl_file:
-            for commit in commits:
+            for idx, commit in enumerate(commits, start=1):
                 linked_ids, decision_record = self.evaluate_commit(commit, repo_slug, candidates_by_id)
                 if jsonl_file is not None and decision_record is not None:
                     jsonl_file.write(json.dumps(decision_record) + "\n")
@@ -118,6 +121,17 @@ class GpuLinkSHARK:
                     else:
                         Commit.objects(id=commit.id).update_one(set__linked_issue_ids=linked_ids)
                     total_links += len(linked_ids)
+                pct = (idx * 100) // total_commits
+                if pct >= next_progress_pct:
+                    self._log.info(
+                        "Progress %s: %d/%d commits (%d%%), %d links created",
+                        repo_slug,
+                        idx,
+                        total_commits,
+                        pct,
+                        total_links,
+                    )
+                    next_progress_pct = ((pct // 5) + 1) * 5
 
         if jsonl_path is not None:
             self._log.info("Wrote dry-run decisions to %s", jsonl_path)
