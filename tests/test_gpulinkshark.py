@@ -110,13 +110,13 @@ def _make_config(**overrides: object) -> Config:
 class TestGpuLinkSHARK(unittest.TestCase):
     def test_extract_candidate_numbers_ignores_shas_and_code_blocks(self) -> None:
         msg = (
-            "Fix crash in parser (#108) and see GH-42 and bare 99.\n"
+            "Fix crash in parser (#108), see GH-42, issue_77, and bare 99.\n"
             "Cherry-picked from 0123456789abcdef0123456789abcdef01234567.\n"
             "`#222` and ```\n333\n```\n"
             "git-svn-id: https://svn.example.org/repo/trunk@444 1234"
         )
         nums = GpuLinkSHARK.extract_candidate_numbers(msg)
-        self.assertEqual(nums, ["108", "42", "99"])
+        self.assertEqual(nums, ["108", "42", "77", "99"])
 
     def test_link_commit_optimal_path_filters_by_clef_probabilities(self) -> None:
         cfg = _make_config(threshold=0.7)

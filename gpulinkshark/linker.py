@@ -31,11 +31,11 @@ _MD_STRIP_RE = re.compile(r"```[\s\S]*?```|`[^`\n]+`|<!--[\s\S]*?-->", re.MULTIL
 _GH_SLUG_RE = re.compile(r"github\.com/(?:repos/)?(?P<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", re.IGNORECASE)
 _SHA_TOKEN_RE = re.compile(r"\b[0-9a-f]{40}\b", re.IGNORECASE)
 # Expected matches (group 'num'):
-#   "#123", "(#123)", "GH-123", "gh-123", "fixes 123", "PR 123",
+#   "#123", "(#123)", "GH-123", "gh-123", "fixes 123", "PR 123", "issue_123",
 #   "org/repo#123", "https://github.com/org/repo/issues/123" -> "123"
 # Non-matches:
-#   "v123", "foo_123" (preceded by [A-Za-z0-9_]), "123abc" (no trailing word boundary)
-_CANDIDATE_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])(?:#|GH-)?(?P<num>[0-9]+)\b", re.IGNORECASE)
+#   "v123", "foo123" (preceded by [A-Za-z0-9]), "123abc" (no trailing word boundary)
+_CANDIDATE_NUM_RE = re.compile(r"(?<![A-Za-z0-9])(?:#|GH-)?(?P<num>[0-9]+)\b", re.IGNORECASE)
 
 
 class OptimalPathError(RuntimeError):
