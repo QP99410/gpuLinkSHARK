@@ -12,10 +12,10 @@ cp "$ROOT_DIR/pyproject.toml" "$STAGE_DIR/"
 cp "$ROOT_DIR/gpuLinkSHARK.def" "$STAGE_DIR/"
 cp "$SCRIPT_DIR/"* "$STAGE_DIR/"
 
+cd "$STAGE_DIR"
 tar -cvf "$SCRIPT_DIR/gpuLinkSHARK_plugin.tar" \
-    -C "$STAGE_DIR" \
     --exclude="*.tar" \
     --exclude="build_plugin.sh" \
     --exclude="*/__pycache__" \
     --exclude="*.pyc" \
-    .
+    *

@@ -46,3 +46,11 @@ Pass `--slurm-ssh-host <login-node>` if `sbatch` is not available directly on th
 ### serverSHARK Plugin Packaging
 
 `plugin_packaging/` contains `info.json`, `schema.json`, `install.sh`, `execute.sh`, and `build_plugin.sh` to build `gpuLinkSHARK_plugin.tar` for `serverSHARK` orchestration.
+
+When executing `gpuLinkSHARK` in `serverSHARK`, set these SLURM resource parameters manually in the execution form:
+- **Default job queue:** `gpu` (or `short` for runs under `1:00:00`)
+- **Cores per job:** `8`
+- **Time limit:** `04:00:00`
+- **Memory:** `96G`
+- **GRES:** `gpu:1`
+- **Constraint:** `nvidiagpu&gpumem.24gib`

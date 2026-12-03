@@ -2,12 +2,12 @@
 set -euo pipefail
 
 PLUGIN_PATH="${1:?plugin_path is required}"
-DB_USER="${2:?db_user is required}"
-DB_PASSWORD="${3:?db_password is required}"
+DB_USER="${2:-}"
+DB_PASSWORD="${3:-}"
 DB_DATABASE="${4:?db_database is required}"
 DB_HOSTNAME="${5:?db_hostname is required}"
 DB_PORT="${6:?db_port is required}"
-DB_AUTH="${7:?db_authentication is required}"
+DB_AUTH="${7:-}"
 SSL_ENABLED="${8:-}"
 LOG_LEVEL="${9:-INFO}"
 PROJECT_NAME="${10:?project_name is required}"
@@ -46,22 +46,28 @@ cleanup() {
 }
 trap cleanup EXIT
 
-SSL_FLAG=""
+GPULINK_ARGS=(
+    --db-database "$DB_DATABASE"
+    --db-hostname "$DB_HOSTNAME"
+    --db-port "$DB_PORT"
+    --log-level "$LOG_LEVEL"
+    --project-name "$PROJECT_NAME"
+    --clef-url "$CLEF_URL"
+    --clef-model "$CLEF_MODEL"
+    --threshold "$THRESHOLD"
+    --wait-for-clef-s 600
+)
+if [ -n "$DB_USER" ] && [ "$DB_USER" != "None" ]; then
+    GPULINK_ARGS+=(--db-user "$DB_USER")
+fi
+if [ -n "$DB_PASSWORD" ] && [ "$DB_PASSWORD" != "None" ]; then
+    GPULINK_ARGS+=(--db-password "$DB_PASSWORD")
+fi
+if [ -n "$DB_AUTH" ] && [ "$DB_AUTH" != "None" ]; then
+    GPULINK_ARGS+=(--db-authentication "$DB_AUTH")
+fi
 if [ -n "$SSL_ENABLED" ] && [ "$SSL_ENABLED" != "None" ]; then
-    SSL_FLAG="--ssl"
+    GPULINK_ARGS+=(--ssl)
 fi
 
-apptainer exec --bind "/shared/$USER:/shared/$USER" "$GPULINK_SIF" python3 -m gpulinkshark.main \
-    --db-user "$DB_USER" \
-    --db-password "$DB_PASSWORD" \
-    --db-database "$DB_DATABASE" \
-    --db-hostname "$DB_HOSTNAME" \
-    --db-port "$DB_PORT" \
-    --db-authentication "$DB_AUTH" \
-    $SSL_FLAG \
-    --log-level "$LOG_LEVEL" \
-    --project-name "$PROJECT_NAME" \
-    --clef-url "$CLEF_URL" \
-    --clef-model "$CLEF_MODEL" \
-    --threshold "$THRESHOLD" \
-    --wait-for-clef-s 600
+apptainer exec --bind "/shared/$USER:/shared/$USER" "$GPULINK_SIF" python3 -m gpulinkshark.main "${GPULINK_ARGS[@]}"
