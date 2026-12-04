@@ -12,6 +12,13 @@ Any deviation from these assumptions raises an explicit exception rather than fa
 - Commits with $>64$ candidate numbers are automatically chunked into 64-question Clef requests.
 - The Clef `/v1/systemone` endpoint is reachable and returns valid `choice` answers with `probabilities`.
 
+## Default Model
+
+By default, `gpuLinkSHARK` uses **`Cloudflare/clef-flash`** (configured in `main.py`, `plugin_packaging/execute.sh`, and `plugin_packaging/info.json`):
+- **Architecture:** 9B-parameter System 1 decision model (Qwen backbone + joint schema head), served via `sglang serve` on `/v1/systemone`.
+- **Resource profile:** ~20–24 GB VRAM in BF16 (requiring a 24 GiB GPU constraint) and ~18 GB host RAM during weight loading (`32G` SLURM RAM, `2` CPUs).
+- **Override:** Pass `--clef-model <model-id>` (or set `clef_model` in `serverSHARK`), e.g., `Cloudflare/clef` (27B, requires a larger-VRAM GPU).
+
 ## Usage
 
 ### Local / Direct Execution (on a GPU node with Clef running)
