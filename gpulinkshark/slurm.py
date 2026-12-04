@@ -27,8 +27,8 @@ class SlurmConfig:
     gres: str = "gpu:1"
     constraint: str = "nvidiagpu&gpumem.24gib"
     time_limit: str = "04:00:00"
-    mem: str = "96G"
-    cpus_per_task: int = 8
+    mem: str = "32G"
+    cpus_per_task: int = 2
     sbatch_bin: str = "sbatch"
     ssh_host: str | None = None
     log_dir: str = "/shared/%u/slurm_logs"

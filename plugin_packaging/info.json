@@ -1,9 +1,17 @@
 {
     "name": "gpuLinkSHARK",
     "author": "smartSHARK",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "plugin_type": "other",
     "linux_libraries": [],
+    "slurm": {
+        "queue": "gpu",
+        "cores_per_job": 2,
+        "time_limit": "04:00:00",
+        "mem": "32G",
+        "gres": "gpu:1",
+        "constraint": "nvidiagpu&gpumem.24gib"
+    },
     "description": "Links commits to same-repository GitHub Issues/PRs using Cloudflare Clef on a GPU node.",
     "requires": [
         {
@@ -86,6 +94,7 @@
             "required": false,
             "position": 9,
             "type": "execute",
+            "default": "INFO",
             "description": "log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)"
         },
         {
@@ -100,6 +109,7 @@
             "required": false,
             "position": 11,
             "type": "execute",
+            "default": "http://127.0.0.1:30000/v1/systemone",
             "description": "Clef /v1/systemone endpoint URL (default http://127.0.0.1:30000/v1/systemone)"
         },
         {
@@ -107,6 +117,7 @@
             "required": false,
             "position": 12,
             "type": "execute",
+            "default": "Cloudflare/clef-flash",
             "description": "Clef model identifier (default Cloudflare/clef-flash)"
         },
         {
@@ -114,6 +125,7 @@
             "required": false,
             "position": 13,
             "type": "execute",
+            "default": "0.7",
             "description": "linking probability threshold (default 0.7)"
         }
     ]

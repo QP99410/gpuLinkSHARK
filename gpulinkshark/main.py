@@ -22,7 +22,7 @@ def _package_version() -> str:
     try:
         return version("gpuLinkSHARK")
     except PackageNotFoundError:
-        return "0.1.6"
+        return "0.1.7"
 
 
 def main() -> None:
@@ -91,8 +91,8 @@ def main() -> None:
         help="Slurm node feature constraint (default: nvidiagpu&gpumem.24gib).",
     )
     parser.add_argument("--slurm-time", default="04:00:00", help="Slurm wall-time limit (default: 04:00:00).")
-    parser.add_argument("--slurm-mem", default="96G", help="Slurm memory request (default: 96G).")
-    parser.add_argument("--slurm-cpus", type=int, default=8, help="Slurm CPUs per task (default: 8).")
+    parser.add_argument("--slurm-mem", default="32G", help="Slurm memory request (default: 32G).")
+    parser.add_argument("--slurm-cpus", type=int, default=2, help="Slurm CPUs per task (default: 2).")
     parser.add_argument("--slurm-sbatch-bin", default="sbatch", help="Path to sbatch binary.")
     parser.add_argument("--slurm-ssh-host", default=None, help="Optional SSH host for sbatch submission.")
     parser.add_argument(
