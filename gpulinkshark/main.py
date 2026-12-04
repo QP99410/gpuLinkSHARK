@@ -10,7 +10,6 @@ from pycoshark.utils import get_base_argparser
 from gpulinkshark.config import Config
 from gpulinkshark.linker import GpuLinkSHARK
 from gpulinkshark.slurm import (
-    DEFAULT_SLURM_IMAGE,
     SlurmConfig,
     monitor_slurm_job,
     parse_sbatch_job_id,
@@ -22,7 +21,7 @@ def _package_version() -> str:
     try:
         return version("gpuLinkSHARK")
     except PackageNotFoundError:
-        return "0.1.7"
+        return "1.0.0"
 
 
 def main() -> None:
@@ -102,9 +101,9 @@ def main() -> None:
     )
     parser.add_argument("--slurm-clef-port", type=int, default=30000, help="Local Clef port on the GPU node.")
     parser.add_argument(
-        "--slurm-image",
-        default=DEFAULT_SLURM_IMAGE,
-        help=f"Container image for gpuLinkSHARK on Slurm (default: {DEFAULT_SLURM_IMAGE}).",
+        "--slurm-rebuild",
+        action="store_true",
+        help="Force rebuild of gpulinkshark.sif from gpuLinkSHARK.def on Slurm.",
     )
     parser.add_argument(
         "--no-slurm-follow",
@@ -132,7 +131,7 @@ def main() -> None:
             ssh_host=args.slurm_ssh_host,
             log_dir=args.slurm_log_dir,
             clef_port=args.slurm_clef_port,
-            image=args.slurm_image,
+            rebuild_sif=args.slurm_rebuild,
             follow=not args.no_slurm_follow,
         )
         result = submit_to_slurm(cfg, slurm_cfg)

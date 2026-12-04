@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import io
 import logging
+import os
 import re
 import shlex
+import shutil
 import subprocess
+import tarfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from gpulinkshark.config import Config
 
-DEFAULT_SLURM_IMAGE = "ghcr.io/l-schulte/gpu-link-shark:0.1.6"
 _SBATCH_JOB_ID_RE = re.compile(r"Submitted batch job (\d+)")
 
 
@@ -33,7 +37,7 @@ class SlurmConfig:
     ssh_host: str | None = None
     log_dir: str = "/shared/%u/slurm_logs"
     clef_port: int = 30000
-    image: str = DEFAULT_SLURM_IMAGE
+    rebuild_sif: bool = False
     follow: bool = True
     poll_interval_s: float = 5.0
 
@@ -50,8 +54,6 @@ class SlurmConfig:
             raise ValueError(f"cpus_per_task must be > 0, got: {self.cpus_per_task}")
         if not 1 <= self.clef_port <= 65535:
             raise ValueError(f"clef_port must be in 1..65535, got: {self.clef_port}")
-        if not self.image.strip() or self.image.endswith(":latest"):
-            raise ValueError(f"slurm image must have an explicit non-latest tag, got: {self.image!r}")
         if self.poll_interval_s <= 0.0:
             raise ValueError(f"poll_interval_s must be > 0, got: {self.poll_interval_s}")
 
@@ -76,8 +78,12 @@ def render_sbatch_script(cfg: Config, slurm: SlurmConfig) -> str:
     jsonl_flag = f' --dry-run-jsonl "{remote_jsonl}"' if remote_jsonl else ""
     job_name = f"gpulinkshark-{cfg.project_name}"
     constraint_line = f"\n#SBATCH --constraint={slurm.constraint}" if slurm.constraint.strip() else ""
+    build_cmd = (
+        '(cd "$GPULINK_DIR" && apptainer build --force "$GPULINK_SIF" "$GPULINK_DIR/gpuLinkSHARK.def")'
+        if slurm.rebuild_sif
+        else '[ -f "$GPULINK_SIF" ] || (cd "$GPULINK_DIR" && apptainer build "$GPULINK_SIF" "$GPULINK_DIR/gpuLinkSHARK.def")'
+    )
 
-    image_tag = slurm.image.rsplit(":", 1)[-1]
     return f"""#!/usr/bin/env bash
 #SBATCH --job-name={job_name}
 #SBATCH --chdir=/tmp
@@ -96,11 +102,12 @@ export APPTAINER_CONFIGDIR="/shared/$USER/.apptainer"
 export APPTAINER_TMPDIR="/local/$USER/apptainer_tmp"
 export APPTAINER_CACHEDIR="/local/$USER/apptainer_cache"
 SGLANG_SIF="/shared/$USER/containers/sglang-clef.sif"
-GPULINK_SIF="/shared/$USER/containers/gpulinkshark-{image_tag}.sif"
-mkdir -p "$HF_HOME" "$APPTAINER_CONFIGDIR" "$APPTAINER_TMPDIR" "$APPTAINER_CACHEDIR" "/shared/$USER/containers"
+GPULINK_DIR="/shared/$USER/gpulinkshark_slurm"
+GPULINK_SIF="$GPULINK_DIR/gpulinkshark.sif"
+mkdir -p "$HF_HOME" "$APPTAINER_CONFIGDIR" "$APPTAINER_TMPDIR" "$APPTAINER_CACHEDIR" "/shared/$USER/containers" "$GPULINK_DIR"
 
 [ -f "$SGLANG_SIF" ] || apptainer pull "$SGLANG_SIF" docker://lmsysorg/sglang:dev-clef
-[ -f "$GPULINK_SIF" ] || apptainer pull "$GPULINK_SIF" {shlex.quote(f"docker://{slurm.image}")}
+{build_cmd}
 
 apptainer exec --nv --bind "/shared/$USER:/shared/$USER" "$SGLANG_SIF" sglang serve \\
     --model-path {shlex.quote(cfg.clef_model)} \\
@@ -217,8 +224,68 @@ def monitor_slurm_job(job_id: str, project_name: str, slurm: SlurmConfig) -> str
     return sacct_state
 
 
+def _find_repo_root() -> Path:
+    """Locate the gpuLinkSHARK source root containing gpulinkshark/, pyproject.toml, and gpuLinkSHARK.def."""
+    candidates = [
+        Path(__file__).resolve().parent.parent,
+        Path("/gpuLinkSHARK"),
+        Path.cwd(),
+    ]
+    for candidate in candidates:
+        if (
+            (candidate / "gpulinkshark").is_dir()
+            and (candidate / "pyproject.toml").is_file()
+            and (candidate / "gpuLinkSHARK.def").is_file()
+        ):
+            return candidate
+    raise SlurmSubmissionError(
+        "Could not locate gpuLinkSHARK source root (checked: %s)" % ", ".join(str(c) for c in candidates)
+    )
+
+
+def _stage_gpulink_source(slurm: SlurmConfig) -> None:
+    """Stage local gpulinkshark sources, pyproject.toml, and gpuLinkSHARK.def to /shared/$USER/gpulinkshark_slurm."""
+    repo_root = _find_repo_root()
+    required = [repo_root / "gpulinkshark", repo_root / "pyproject.toml", repo_root / "gpuLinkSHARK.def"]
+
+    if slurm.ssh_host:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tar:
+            for path in required:
+                tar.add(
+                    path,
+                    arcname=path.name,
+                    filter=lambda ti: None if "__pycache__" in ti.name.split("/") else ti,
+                )
+        proc = subprocess.run(
+            [
+                "ssh",
+                slurm.ssh_host,
+                'mkdir -p "/shared/$USER/gpulinkshark_slurm" && tar -xf - -C "/shared/$USER/gpulinkshark_slurm"',
+            ],
+            input=buf.getvalue(),
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raw_err = proc.stderr.decode("utf-8", errors="replace") if isinstance(proc.stderr, bytes) else (proc.stderr or "")
+            raise SlurmSubmissionError(f"Failed to stage gpuLinkSHARK sources via ssh (exit {proc.returncode}): {raw_err.strip()}")
+    else:
+        target_dir = Path(os.path.expandvars("/shared/$USER/gpulinkshark_slurm"))
+        target_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo_root / "pyproject.toml", target_dir / "pyproject.toml")
+        shutil.copy2(repo_root / "gpuLinkSHARK.def", target_dir / "gpuLinkSHARK.def")
+        shutil.copytree(
+            repo_root / "gpulinkshark",
+            target_dir / "gpulinkshark",
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+
+
 def submit_to_slurm(cfg: Config, slurm: SlurmConfig) -> str:
-    """Submit the rendered sbatch script to Slurm (locally or via SSH)."""
+    """Stage local build files and submit the rendered sbatch script to Slurm."""
+    _stage_gpulink_source(slurm)
     script = render_sbatch_script(cfg, slurm)
     proc = _run_slurm_cmd(slurm, [slurm.sbatch_bin], stdin_text=script)
 

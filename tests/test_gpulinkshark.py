@@ -59,6 +59,8 @@ from gpulinkshark.linker import CandidateMeta, GpuLinkSHARK, OptimalPathError  #
 from gpulinkshark.slurm import (  # noqa: E402
     SlurmConfig,
     SlurmSubmissionError,
+    _find_repo_root,
+    _stage_gpulink_source,
     monitor_slurm_job,
     parse_sbatch_job_id,
     render_sbatch_script,
@@ -233,7 +235,8 @@ class TestGpuLinkSHARK(unittest.TestCase):
         self.assertIn('apptainer exec --nv --bind "/shared/$USER:/shared/$USER" "$SGLANG_SIF" sglang serve', script)
         self.assertIn("--mem-fraction-static 0.88", script)
         self.assertIn("--max-running-requests 8", script)
-        self.assertIn("docker://ghcr.io/l-schulte/gpu-link-shark:0.1.6", script)
+        self.assertIn('GPULINK_DIR="/shared/$USER/gpulinkshark_slurm"', script)
+        self.assertIn('[ -f "$GPULINK_SIF" ] || (cd "$GPULINK_DIR" && apptainer build "$GPULINK_SIF" "$GPULINK_DIR/gpuLinkSHARK.def")', script)
         self.assertIn('apptainer exec --bind "/shared/$USER:/shared/$USER" "$GPULINK_SIF" python3 -m gpulinkshark.main', script)
         self.assertIn("http://127.0.0.1:30001/v1/systemone", script)
         self.assertIn(
@@ -242,9 +245,7 @@ class TestGpuLinkSHARK(unittest.TestCase):
         )
         self.assertNotIn("python3 - <<", script)
 
-    def test_slurm_config_rejects_latest_image_tag(self) -> None:
-        with self.assertRaises(ValueError):
-            SlurmConfig(partition="gpu", image="ghcr.io/l-schulte/gpu-link-shark:latest")
+    def test_slurm_config_rejects_invalid_poll_interval(self) -> None:
         with self.assertRaises(ValueError):
             SlurmConfig(partition="gpu", poll_interval_s=0.0)
 
@@ -284,6 +285,55 @@ class TestGpuLinkSHARK(unittest.TestCase):
         self.assertIn("Commit date: 2024-01-02T00:00:00+00:00", state_str)  # type: ignore[arg-type]
         self.assertIn("Fix login crash", state_str)  # type: ignore[arg-type]
 
+    def _run_with_mock_db(
+        self,
+        cfg: Config,
+        commits: list,
+        issues: list,
+        pull_requests: list,
+        response_payload: dict[str, object],
+    ) -> int:
+        self._updated: list[tuple[object, object]] = []
+
+        class _QueryStub(list):
+            def __init__(self, items: list, on_update: object = None) -> None:
+                super().__init__(items)
+                self._on_update = on_update
+
+            def only(self, *args: object) -> _QueryStub:
+                return self
+
+            def limit(self, n: int) -> list:
+                return list(self[:n])
+
+            def update_one(self, **kwargs: object) -> int:
+                if self._on_update is not None:
+                    self._on_update(kwargs)
+                return 1
+
+        with (
+            patch("gpulinkshark.linker.connect"),
+            patch("gpulinkshark.linker.Project") as mock_proj,
+            patch("gpulinkshark.linker.VCSSystem") as mock_vcs,
+            patch("gpulinkshark.linker.IssueSystem") as mock_its,
+            patch("gpulinkshark.linker.PullRequestSystem") as mock_prs,
+            patch("gpulinkshark.linker.Issue") as mock_issue,
+            patch("gpulinkshark.linker.PullRequest") as mock_pr,
+            patch("gpulinkshark.linker.Commit") as mock_commit,
+            patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_payload)),
+        ):
+            mock_proj.objects.return_value = [_FakeObj(id="proj-1")]
+            mock_vcs.objects.return_value = [_FakeObj(id="vcs-1")]
+            mock_its.objects.return_value = [_FakeObj(id="its-1", url="https://github.com/octo/repo")]
+            mock_prs.objects.return_value = [_FakeObj(id="prs-1")] if pull_requests else []
+            mock_issue.objects.return_value = issues
+            mock_pr.objects.return_value = pull_requests
+            mock_commit.objects.side_effect = lambda **kw: _QueryStub(
+                commits,
+                on_update=lambda upd: self._updated.append((kw.get("id"), upd)),
+            )
+            return GpuLinkSHARK(cfg).run()
+
     def test_dry_run_with_limit_does_not_save_commits(self) -> None:
         cfg = _make_config(limit=1, dry_run=True)
         save_calls = 0
@@ -299,41 +349,12 @@ class TestGpuLinkSHARK(unittest.TestCase):
                 nonlocal save_calls
                 save_calls += 1
 
-        class _QueryStub(list):
-            def only(self, *args: object) -> _QueryStub:
-                return self
-
-            def limit(self, n: int) -> list:
-                return list(self[:n])
-
         c1 = _CommitStub("cid-1", "c1", "Fixes #10")
         c2 = _CommitStub("cid-2", "c2", "Fixes #10")
         issue_10 = _FakeObj(id="obj-10", external_id="10", title="Bug", is_pull_request=False, status="open", created_at=None)
-        response_payload = {
-            "answers": {
-                "ref_10": {"type": "noul", "noul": 0.95}
-            }
-        }
+        response_payload = {"answers": {"ref_10": {"type": "noul", "noul": 0.95}}}
 
-        with (
-            patch("gpulinkshark.linker.connect"),
-            patch("gpulinkshark.linker.Project") as mock_proj,
-            patch("gpulinkshark.linker.VCSSystem") as mock_vcs,
-            patch("gpulinkshark.linker.IssueSystem") as mock_its,
-            patch("gpulinkshark.linker.PullRequestSystem") as mock_prs,
-            patch("gpulinkshark.linker.Issue") as mock_issue,
-            patch("gpulinkshark.linker.Commit") as mock_commit,
-            patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_payload)),
-        ):
-            mock_proj.objects.return_value = [_FakeObj(id="proj-1")]
-            mock_vcs.objects.return_value = [_FakeObj(id="vcs-1")]
-            mock_its.objects.return_value = [_FakeObj(id="its-1", url="https://github.com/octo/repo")]
-            mock_prs.objects.return_value = []
-            mock_issue.objects.return_value = [issue_10]
-            mock_commit.objects.return_value = _QueryStub([c1, c2])
-
-            total = GpuLinkSHARK(cfg).run()
-
+        total = self._run_with_mock_db(cfg, [c1, c2], [issue_10], [], response_payload)
         self.assertEqual(total, 1)
         self.assertEqual(save_calls, 0)
         self.assertEqual(c1.linked_issue_ids, [])
@@ -352,13 +373,6 @@ class TestGpuLinkSHARK(unittest.TestCase):
                 message = "Fixes #10, port 20"
                 linked_issue_ids: list[str] = []
 
-            class _QueryStub(list):
-                def only(self, *args: object) -> _QueryStub:
-                    return self
-
-                def limit(self, n: int) -> list:
-                    return list(self[:n])
-
             issue_10 = _FakeObj(id="obj-10", external_id="10", title="Bug", is_pull_request=False, status="open", created_at=None)
             issue_20 = _FakeObj(id="obj-20", external_id="20", title="Other", is_pull_request=False, status="open", created_at=None)
             response_payload = {
@@ -368,24 +382,7 @@ class TestGpuLinkSHARK(unittest.TestCase):
                 }
             }
 
-            with (
-                patch("gpulinkshark.linker.connect"),
-                patch("gpulinkshark.linker.Project") as mock_proj,
-                patch("gpulinkshark.linker.VCSSystem") as mock_vcs,
-                patch("gpulinkshark.linker.IssueSystem") as mock_its,
-                patch("gpulinkshark.linker.PullRequestSystem") as mock_prs,
-                patch("gpulinkshark.linker.Issue") as mock_issue,
-                patch("gpulinkshark.linker.Commit") as mock_commit,
-                patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(response_payload)),
-            ):
-                mock_proj.objects.return_value = [_FakeObj(id="proj-1")]
-                mock_vcs.objects.return_value = [_FakeObj(id="vcs-1")]
-                mock_its.objects.return_value = [_FakeObj(id="its-1", url="https://github.com/octo/repo")]
-                mock_prs.objects.return_value = []
-                mock_issue.objects.return_value = [issue_10, issue_20]
-                mock_commit.objects.return_value = _QueryStub([_CommitStub()])
-
-                GpuLinkSHARK(cfg).run()
+            self._run_with_mock_db(cfg, [_CommitStub()], [issue_10, issue_20], [], response_payload)
 
             lines = jsonl_file.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(lines), 1)
@@ -394,6 +391,23 @@ class TestGpuLinkSHARK(unittest.TestCase):
             self.assertEqual(rec["candidates"]["10"]["probability"], 0.95)
             self.assertFalse(rec["candidates"]["20"]["linked"])
             self.assertEqual(rec["linked_issue_ids"], ["obj-10"])
+
+    def test_run_saves_linked_issues_and_pull_requests(self) -> None:
+        cfg = _make_config(dry_run=False)
+        commit = _FakeObj(id="cid-1", revision_hash="c1", message="Fixes #10, merged PR #20", linked_issue_ids=[])
+        issue_10 = _FakeObj(id="obj-10", external_id="10", title="Bug", status="closed", created_at=None)
+        issue_20 = _FakeObj(id="obj-20", external_id="20", title="Fix bug", status="closed", created_at=None)
+        pr_20 = _FakeObj(id="pr-20", external_id="20", title="Fix bug", status="merged", created_at=None)
+        response_payload = {
+            "answers": {
+                "ref_10": {"type": "noul", "noul": 0.95},
+                "ref_20": {"type": "noul", "noul": 0.85},
+            }
+        }
+
+        total = self._run_with_mock_db(cfg, [commit], [issue_10, issue_20], [pr_20], response_payload)
+        self.assertEqual(total, 2)
+        self.assertEqual(self._updated, [("cid-1", {"set__linked_issue_ids": ["obj-10", "obj-20"]})])
 
     def test_wait_until_ready_succeeds_and_times_out_loudly(self) -> None:
         client = SystemOneClient("http://127.0.0.1:30000/v1/systemone", "Cloudflare/clef-flash")
@@ -421,8 +435,9 @@ class TestGpuLinkSHARK(unittest.TestCase):
     def test_submit_to_slurm_raises_on_nonzero_sbatch_exit(self) -> None:
         cfg = _make_config(db_host="db.example.org")
         slurm = SlurmConfig(partition="gpu", ssh_host="slurm-login")
-        fake_proc = _FakeObj(returncode=1, stdout="", stderr="sbatch: error: invalid partition")
-        with patch("subprocess.run", return_value=fake_proc) as mock_run:
+        stage_ok = _FakeObj(returncode=0, stdout="", stderr=b"")
+        sbatch_fail = _FakeObj(returncode=1, stdout="", stderr="sbatch: error: invalid partition")
+        with patch("subprocess.run", side_effect=[stage_ok, sbatch_fail]) as mock_run:
             with self.assertRaises(SlurmSubmissionError):
                 submit_to_slurm(cfg, slurm)
         self.assertEqual(mock_run.call_args.args[0], ["ssh", "slurm-login", "sbatch"])
@@ -431,7 +446,10 @@ class TestGpuLinkSHARK(unittest.TestCase):
         cfg = _make_config(db_host="db.example.org")
         slurm = SlurmConfig(partition="gpu")
         fake_proc = _FakeObj(returncode=0, stdout="Submitted batch job 123456\n", stderr="")
-        with patch("subprocess.run", return_value=fake_proc):
+        with (
+            patch("gpulinkshark.slurm._stage_gpulink_source"),
+            patch("subprocess.run", return_value=fake_proc),
+        ):
             out = submit_to_slurm(cfg, slurm)
         self.assertEqual(out, "Submitted batch job 123456")
         self.assertEqual(parse_sbatch_job_id(out), "123456")
@@ -463,6 +481,40 @@ class TestGpuLinkSHARK(unittest.TestCase):
         ):
             with self.assertRaises(SlurmSubmissionError):
                 monitor_slurm_job("5426683", "bhima", slurm)
+
+    def test_stage_gpulink_source_streams_tar_over_ssh_without_pycache(self) -> None:
+        import tarfile
+
+        slurm = SlurmConfig(partition="gpu", ssh_host="slurm-login")
+        ok_proc = _FakeObj(returncode=0, stdout=b"", stderr=b"")
+        with patch("subprocess.run", return_value=ok_proc) as mock_run:
+            _stage_gpulink_source(slurm)
+
+        cmd = mock_run.call_args.args[0]
+        self.assertEqual(cmd[:2], ["ssh", "slurm-login"])
+        tar_bytes = mock_run.call_args.kwargs["input"]
+        with tarfile.open(fileobj=BytesIO(tar_bytes), mode="r:") as tar:
+            names = tar.getnames()
+        self.assertIn("pyproject.toml", names)
+        self.assertIn("gpuLinkSHARK.def", names)
+        self.assertIn("gpulinkshark/slurm.py", names)
+        self.assertFalse(any("__pycache__" in n for n in names))
+
+    def test_find_repo_root_raises_when_build_files_missing(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_pkg = Path(tmpdir) / "site-packages" / "gpulinkshark" / "slurm.py"
+            fake_pkg.parent.mkdir(parents=True)
+            fake_pkg.write_text("", encoding="utf-8")
+            with (
+                patch("gpulinkshark.slurm.__file__", str(fake_pkg)),
+                patch("gpulinkshark.slurm.Path.cwd", return_value=Path(tmpdir)),
+                patch("pathlib.Path.is_file", return_value=False),
+            ):
+                with self.assertRaises(SlurmSubmissionError):
+                    _find_repo_root()
 
 
 if __name__ == "__main__":
