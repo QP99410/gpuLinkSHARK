@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gpuLinkSHARK"
-version = "0.1.7"
-description = "Prototype issue/PR linking for SmartSHARK using Cloudflare Clef (System 1 decision model)."
+version = "1.0.0"
+description = "Issue/PR linking for SmartSHARK using Cloudflare Clef (System 1 decision model)."
+authors = [{ name = "Lukas Schulte" }]
 requires-python = ">=3.10"
 dependencies = [
     "mongoengine>=0.23.1",

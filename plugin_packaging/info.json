@@ -1,7 +1,7 @@
 {
     "name": "gpuLinkSHARK",
-    "author": "smartSHARK",
-    "version": "0.1.7",
+    "author": "Lukas Schulte",
+    "version": "1.0.0",
     "plugin_type": "other",
     "linux_libraries": [],
     "slurm": {

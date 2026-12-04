@@ -1,6 +1,6 @@
-# gpuLinkSHARK (Prototype)
+# gpuLinkSHARK
 
-Minimal optimal-path prototype for linking commit messages to same-repository GitHub Issues and Pull Requests using a System 1 decision model (`Cloudflare/clef` or `Cloudflare/clef-flash`) via `/v1/systemone`.
+Links commit messages to same-repository GitHub Issues and Pull Requests using a System 1 decision model (`Cloudflare/clef` or `Cloudflare/clef-flash`) via `/v1/systemone`.
 
 ## Assumptions (Optimal Path)
 
@@ -27,7 +27,7 @@ python3 -m gpulinkshark.main \
 
 ### Manual Push to Slurm (`--push-to-slurm`)
 
-Submits an `sbatch` GPU job that starts `sglang serve` on the Slurm GPU node and connects back to MongoDB on `"$DB_HOST"` (loopback `db-hostname` values are rejected):
+Submits an `sbatch` GPU job that stages `gpuLinkSHARK` to `/shared/$USER/gpulinkshark_slurm`, builds `gpulinkshark.sif` from `gpuLinkSHARK.def` (pass `--slurm-rebuild` to force a rebuild), starts `sglang serve` on the Slurm GPU node (caching Hugging Face weights in `/shared/$USER/hf_cache`), and connects back to MongoDB on `"$DB_HOST"` (loopback `db-hostname` values are rejected):
 
 ```bash
 python3 -m gpulinkshark.main \
@@ -37,11 +37,21 @@ python3 -m gpulinkshark.main \
   --slurm-partition short \
   --slurm-gres gpu:1 \
   --slurm-constraint "nvidiagpu&gpumem.24gib" \
+  --slurm-mem 32G \
+  --slurm-cpus 2 \
   --limit 20 \
   --dry-run
 ```
 
-Pass `--slurm-ssh-host <login-node>` if `sbatch` is not available directly on the submitting host.
+Run from a `gpuLinkSHARK` checkout (or container), and pass `--slurm-ssh-host <login-node>` if `sbatch` is not available directly on the submitting host.
+
+### Standalone Container
+
+Build the standalone container image from `Containerfile`:
+
+```bash
+podman build -f Containerfile -t gpu-link-shark:1.0.0 .
+```
 
 ### serverSHARK Plugin Packaging
 
